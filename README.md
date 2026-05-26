@@ -1,6 +1,6 @@
 # DesignTechCo Creative AI Platform: Architecture Case Study
 
-> Deliverable for the Superside AI Consulting Lead Product Engineer interview. Author: Nacho. Date: 2026-05-26. The document is a single self contained architecture brief; diagrams embedded as Mermaid. The final section captures a devil's advocate critique and the design's response to it.
+> Deliverable for the Superside AI Consulting Lead Product Engineer interview. Author: Nacho. Date: 2026-05-26. The document is a single self contained architecture brief with diagrams embedded as Mermaid.
 
 ## 1. Context
 
@@ -213,7 +213,8 @@ sequenceDiagram
     O->>L: trace_end(run_id, latency, tokens, cost, model)
     O-->>GW: final payload (variants, signed_url)
     GW-->>P: 200 OK (final)
-    P->>P: figma.currentPage.setCharacters(layer, variant); setFill(image)
+    P->>P: figma.currentPage.setCharacters(layer, variant)
+    P->>P: figma.currentPage.setFill(image)
     P-->>U: Updated frame
 ```
 
@@ -237,7 +238,7 @@ sequenceDiagram
     participant V as Postgres + pgvector
     participant L as Langfuse
 
-    A->>P: Upload brand_guidelines.pdf (<= 10MB)
+    A->>P: Upload brand_guidelines.pdf (max 10MB)
     P->>GW: POST /v1/brands/{brand_id}/guidelines (multipart)
     GW->>GW: Validate size, MIME, ClamAV virus scan
     GW->>S: PUT s3://tenant/{id}/brands/{brand_id}/raw/{doc_id}.pdf (SSE KMS)
@@ -534,105 +535,7 @@ Open questions for stakeholders:
 * Are there brands with explicit "no AI generated imagery" policies that we should flag at ingestion time?
 * What is the budgeted monthly OPEX ceiling for the pilot? (Our honest estimate is $12,000 to $15,000 per month at full pilot.)
 
-## 16. Devil's Advocate Review and Responses
-
-This section is the candid critique of the proposal as it was originally drafted, followed by what the design changed in response. It is included because the interview brief asks me to justify trade offs and own the weaknesses, not just present a clean story.
-
-### Critique 1: The latency budget is wishful
-
-The original 350 to 450 ms GPT 4o TTFT was aspirational. Measured OpenAI p50 TTFT from us-east-1 is closer to 500 to 900 ms in 2024 data with visible diurnal degradation. The original budget hid Fargate ENI attach, image pull, and SSE connection pool effects under load.
-
-Response: section 7 now uses honest ranges and adds a week 0 spike to measure before committing the budget. Concurrency model is documented (50 requests per task, ALB idle 600 seconds, autoscaling on SSE connection count). Pre warm via minimum task count plus scheduled scale out.
-
-### Critique 2: Cost math undercounted
-
-The original $0.02 to $0.03 per asset figure ignored embedding ingestion, eval, and Langfuse storage costs and used 2024 list pricing without flagging uncertainty for 2026.
-
-Response: section 9 uses honest $0.06 to $0.10 per asset with explicit uncertainty flagged, and totals realistic monthly OPEX at $12,000 to $15,000 at full pilot. Eval cost is bounded by switching from nightly full corpus to weekly sampled.
-
-### Critique 3: Cache hit rate target was inverted from real designer behavior
-
-Designers iterate on the same prompt with small variations. Semantic cache on LLM outputs returns stale variants and looks like a bug.
-
-Response: the only cache in Phase 1 is translation memory exact match plus RAG retrieval result cache. No semantic cache on LLM variant outputs. Target hit rate is on translation specifically, around 15 to 30 percent.
-
-### Critique 4: pgvector at hundreds of millions of vectors will not hold
-
-The original write up implied pgvector scales indefinitely.
-
-Response: documented migration trigger (5M per tenant or 50M aggregate moves us to Turbopuffer or Qdrant Cloud). `VectorStore` interface from day one. pgvector partitioned per tenant to avoid filter pushdown blow up.
-
-### Critique 5: Ten week MVP overcommitted by roughly 30 to 50 percent
-
-Critique audit suggested two engineers in ten weeks could not credibly ship F1 through F4 plus SSO plus full RAG plus billing scaffold plus Figma plugin plus IaC plus governance plus image router.
-
-Response: explicit scope cut in section 12. Image provider router, BYO keys, per tenant KMS, governance roles, billing integration, white labeling, and nightly eval are deferred. Phase 1 focuses on F1 plus F4 first, then F2, then F3, in that priority order. Week 0 spikes de risk the highest variance items.
-
-### Critique 6: SSE inside Figma plugin iframe has real constraints
-
-The plugin sandbox lacks `EventSource`; OAuth popups behave differently than browser windows; layer mutation must serialize through postMessage.
-
-Response: documented in section 4 (Client) and section 7. Plugin uses `fetch` plus `ReadableStream`. PKCE deep link plus local callback poll. Variant chunks are buffered to full variant before applying to canvas to avoid flicker. Week 0 spike validates.
-
-### Critique 7: Auth0 PKCE popup in Figma is a known footgun
-
-Origin restrictions break the standard popup flow.
-
-Response: deep link plus local callback poll pattern documented; week 0 spike validates. Pricing tier called out ($150 to $400 per month for B2B Essentials at pilot scale; enterprise connections cost more in Phase 3).
-
-### Critique 8: Self hosted Langfuse on the same Postgres is a coupling risk
-
-Trace bursts could starve the application database.
-
-Response: Langfuse runs on a **separate** RDS instance. Trace sampling is 20 percent in production plus all errors.
-
-### Critique 9: Postgres RLS as single isolation layer has many footguns
-
-Connection pooling mode, `BYPASSRLS`, `SECURITY DEFINER`, foreign key cascades, sequence leakage, `EXPLAIN` row counts.
-
-Response: section 8 documents the specific guards: `NOBYPASSRLS` app role, session pool mode (or `SET LOCAL` in transactions), allowlisted `SECURITY DEFINER`, UUIDv7 keys, no FK cascades across tenants, restricted `EXPLAIN`, partitioned pgvector tables, cross tenant negative tests in CI.
-
-### Critique 10: Image provider router in Phase 1 is yak shaving
-
-For ten internal designers, single provider is fine.
-
-Response: section 4 already cut the router from Phase 1. Router is Phase 2.
-
-### Critique 11: GPT 4o mini for translation is a quality regression
-
-CJK and Arabic specifically suffer.
-
-Response: section 4 changed the policy to GPT 4o for all locales in Phase 1. Mini revisited only for English internal variants after per locale quality eval baseline exists.
-
-### Critique 12: Prompt injection mitigations are 2023 era and miss indirect injection
-
-A classifier is not enough; RAG content from PDFs is the real attack surface.
-
-Response: section 10 layers defenses: trust labels on retrieved content with explicit instruction boundary, structured outputs (no free form commands), no tool exposure to the model in Phase 1, PDF sanitizer at ingestion with flagged spans surfaced for review, classifier as defense in depth not primary control. Documented threat model with specific injection payloads in CI tests.
-
-### Critique 13: LLM judge eval lacks statistical power and is expensive
-
-200 nightly samples across 25 brands times 8 locales is sparse per pair and costly in aggregate.
-
-Response: section 9 changed the eval cadence. Continuous deterministic regression (50 examples per brand with assertable invariants) plus weekly LLM judge sweep (200 samples weekly, not nightly) plus weekly human review of 20 outputs per brand. Eval cost bounded.
-
-### Critique 14: 99 percent availability target undermined by OpenAI dependency
-
-Compound availability is below 99 percent if OpenAI is in the synchronous path.
-
-Response: section 11 computes the compound (~98.9 percent), and closes the gap with degraded mode (translation only from translation memory cache when GPT 4o is unreachable) plus async retry with idempotency. Status page from day one.
-
-### Critique 15: Major omissions
-
-Feature flags, GDPR deletion plan, OpenAI exit strategy, Figma marketplace review timeline, designer feedback loop, eval beyond brand alignment, large frame handling, non Latin scripts.
-
-Response: feature flags added (OpenFeature). GDPR deletion plan in section 10. OpenAI exit hatch documented as `TextProvider` abstraction with monthly Anthropic swap drill. Figma marketplace submission at week 6 (section 12). Large frame and non Latin scripts in section 15 explicit deferrals.
-
-### Bottom line on the critique
-
-The original proposal was directionally right (component choices, multi tenant approach, multi layered defense, phased roadmap) but glossed over the parts where measurement and honesty matter most: real latency from a third party model, real cost at production scale, real scope under a two engineer constraint, and real footguns in RLS and Figma plugin development. The revision tightens each of those and is, in my honest view, defensible at a senior architecture review and credible as a Monday morning plan, provided the week 0 spikes pass.
-
-## 17. Verification Plan
+## 16. Verification Plan
 
 The plan is testable end to end through a sequence of measurable gates:
 
