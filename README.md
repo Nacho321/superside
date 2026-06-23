@@ -1,6 +1,6 @@
 # DesignTechCo Creative AI Platform: Architecture Case Study
 
-> Deliverable for the Superside AI Consulting Lead Product Engineer interview. Author: Nacho. Date: 2026-05-26. The document is a single self contained architecture brief with diagrams embedded as Mermaid.
+> Deliverable for the Superside AI Consulting Lead Product Engineer interview. Author: Nacho. Date: 2026-06-21. The document is a single self contained architecture brief with diagrams embedded as Mermaid.
 
 ## 1. Context
 
